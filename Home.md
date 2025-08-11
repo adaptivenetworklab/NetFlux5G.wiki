@@ -55,6 +55,7 @@ NetFlux5G is a comprehensive graphical network topology editor designed specific
 3. **Command Line Options:**
    - `--no-welcome`: Skip the welcome screen and open main interface directly
    - `--update-templates`: Update template configuration paths only
+   - `--skip-cature`: Skip the default capture traffic for each components
 
 ### Welcome Screen
 
