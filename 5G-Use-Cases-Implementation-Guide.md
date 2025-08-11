@@ -858,3 +858,1303 @@ NetFlux5G provides a powerful platform for implementing and testing 5G use cases
 Understanding these limitations and following the optimization guidelines in this document will help you successfully implement 5G use cases in your NetFlux5G environment.
 
 For additional support and advanced configurations, refer to the NetFlux5G documentation and community resources.
+
+
+# NetFlux5G System Limitations and Optimization Guide
+
+## Overview
+
+This document provides detailed information about NetFlux5G's system limitations, resource requirements, and optimization strategies for implementing 5G use cases (EMBB, URLLC, MMTC).
+
+## Table of Contents
+1. [System Architecture Limitations](#system-architecture-limitations)
+2. [Use Case Specific Limitations](#use-case-specific-limitations)
+3. [Resource Requirements Analysis](#resource-requirements-analysis)
+4. [Performance Optimization Strategies](#performance-optimization-strategies)
+5. [Troubleshooting Common Issues](#troubleshooting-common-issues)
+6. [Scalability Guidelines](#scalability-guidelines)
+7. [Hardware Recommendations](#hardware-recommendations)
+
+## System Architecture Limitations
+
+### Container Virtualization Overhead
+
+#### Performance Impact
+- **CPU Overhead**: 5-15% CPU overhead due to container virtualization
+- **Memory Overhead**: 50-100MB base memory per container
+- **Network Overhead**: 10-20% throughput reduction due to Docker networking
+- **I/O Overhead**: Storage I/O performance reduced by 10-30%
+
+#### Mitigation Strategies
+```bash
+# Optimize Docker daemon settings
+cat > /etc/docker/daemon.json << EOF
+{
+  "storage-driver": "overlay2",
+  "exec-opts": ["native.cgroupdriver=systemd"],
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "100m",
+    "max-file": "3"
+  },
+  "default-runtime": "runc",
+  "runtimes": {
+    "runc": {
+      "path": "runc"
+    }
+  }
+}
+EOF
+
+# Restart Docker with optimized settings
+sudo systemctl restart docker
+```
+
+### Linux Kernel Limitations
+
+#### Network Stack Constraints
+- **Maximum Connections**: Limited by `net.core.somaxconn` (default: 4096)
+- **File Descriptors**: Limited by `ulimit -n` (default: 1024)
+- **Network Buffers**: Limited by kernel buffer sizes
+- **Scheduling Latency**: Non-real-time kernel introduces latency variability
+
+#### Kernel Parameter Optimization
+```bash
+#!/bin/bash
+# Optimize kernel parameters for NetFlux5G
+
+# Network optimization
+sudo sysctl -w net.core.somaxconn=65535
+sudo sysctl -w net.core.netdev_max_backlog=5000
+sudo sysctl -w net.core.rmem_max=134217728
+sudo sysctl -w net.core.wmem_max=134217728
+sudo sysctl -w net.ipv4.tcp_rmem="4096 87380 134217728"
+sudo sysctl -w net.ipv4.tcp_wmem="4096 65536 134217728"
+sudo sysctl -w net.ipv4.tcp_congestion_control=bbr
+
+# File descriptor limits
+echo "* soft nofile 65535" | sudo tee -a /etc/security/limits.conf
+echo "* hard nofile 65535" | sudo tee -a /etc/security/limits.conf
+
+# Memory management
+sudo sysctl -w vm.swappiness=10
+sudo sysctl -w vm.dirty_ratio=15
+sudo sysctl -w vm.dirty_background_ratio=5
+
+# Make changes persistent
+sudo sysctl -p
+```
+
+## Use Case Specific Limitations
+
+### EMBB (Enhanced Mobile Broadband) Limitations
+
+#### Primary Bottlenecks
+1. **CPU Performance Dependency**
+   - Single-core performance affects individual UE throughput
+   - Multi-core scaling limited by Docker networking architecture
+   - CPU thermal throttling impacts sustained performance
+
+2. **Memory Bandwidth Constraints**
+   - High-speed data transfer requires substantial memory bandwidth
+   - NUMA topology affects performance in multi-socket systems
+   - Memory latency becomes significant at high throughput
+
+3. **Network Interface Limitations**
+   - Physical NIC becomes bottleneck for aggregated throughput
+   - PCIe bandwidth limitations for high-speed interfaces
+   - Interrupt handling overhead at high packet rates
+
+#### Performance Analysis Tool
+```python
+#!/usr/bin/env python3
+# EMBB Performance Analysis Tool
+
+import subprocess
+import time
+import json
+import psutil
+from datetime import datetime
+
+class EMBBPerformanceAnalyzer:
+    def __init__(self):
+        self.baseline_metrics = {}
+        self.performance_data = []
+    
+    def establish_baseline(self):
+        """Establish performance baseline without load"""
+        print("Establishing performance baseline...")
+        
+        self.baseline_metrics = {
+            'cpu_freq': psutil.cpu_freq().current,
+            'memory_available': psutil.virtual_memory().available,
+            'network_baseline': self.get_network_baseline(),
+            'disk_io_baseline': psutil.disk_io_counters()
+        }
+        
+        print(f"Baseline CPU Frequency: {self.baseline_metrics['cpu_freq']} MHz")
+        print(f"Baseline Memory Available: {self.baseline_metrics['memory_available'] / 1024**3:.2f} GB")
+    
+    def get_network_baseline(self):
+        """Get network interface baseline metrics"""
+        net_io = psutil.net_io_counters()
+        return {
+            'bytes_sent': net_io.bytes_sent,
+            'bytes_recv': net_io.bytes_recv,
+            'packets_sent': net_io.packets_sent,
+            'packets_recv': net_io.packets_recv
+        }
+    
+    def analyze_embb_performance(self, test_duration=300):
+        """Analyze EMBB performance under load"""
+        print(f"Starting EMBB performance analysis for {test_duration} seconds...")
+        
+        start_time = time.time()
+        
+        while time.time() - start_time < test_duration:
+            timestamp = datetime.now()
+            
+            # System metrics
+            cpu_percent = psutil.cpu_percent(interval=1)
+            memory = psutil.virtual_memory()
+            cpu_freq = psutil.cpu_freq()
+            
+            # Network metrics
+            net_io = psutil.net_io_counters()
+            
+            # Docker container metrics
+            embb_containers = self.get_embb_container_stats()
+            
+            # Thermal throttling detection
+            thermal_throttling = self.detect_thermal_throttling()
+            
+            metrics = {
+                'timestamp': timestamp.isoformat(),
+                'cpu_percent': cpu_percent,
+                'cpu_frequency': cpu_freq.current if cpu_freq else 0,
+                'memory_percent': memory.percent,
+                'memory_available_gb': memory.available / 1024**3,
+                'network_throughput_mbps': self.calculate_network_throughput(net_io),
+                'embb_containers': embb_containers,
+                'thermal_throttling': thermal_throttling
+            }
+            
+            self.performance_data.append(metrics)
+            
+            if len(self.performance_data) % 10 == 0:
+                print(f"Collected {len(self.performance_data)} data points...")
+            
+            time.sleep(1)
+        
+        self.generate_embb_report()
+    
+    def get_embb_container_stats(self):
+        """Get statistics for EMBB containers"""
+        try:
+            cmd = "docker stats --no-stream --format json"
+            result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+            
+            embb_stats = []
+            for line in result.stdout.strip().split('\n'):
+                if line and 'embb' in line.lower():
+                    try:
+                        stats = json.loads(line)
+                        embb_stats.append({
+                            'name': stats['Name'],
+                            'cpu_percent': float(stats['CPUPerc'].rstrip('%')),
+                            'memory_usage': stats['MemUsage'],
+                            'memory_percent': float(stats['MemPerc'].rstrip('%')),
+                            'net_io': stats['NetIO']
+                        })
+                    except (json.JSONDecodeError, KeyError, ValueError):
+                        continue
+            
+            return embb_stats
+        except:
+            return []
+    
+    def calculate_network_throughput(self, current_net_io):
+        """Calculate current network throughput"""
+        if not hasattr(self, 'last_net_io'):
+            self.last_net_io = current_net_io
+            self.last_net_time = time.time()
+            return 0
+        
+        time_delta = time.time() - self.last_net_time
+        bytes_delta = (current_net_io.bytes_sent + current_net_io.bytes_recv) - \
+                     (self.last_net_io.bytes_sent + self.last_net_io.bytes_recv)
+        
+        throughput_mbps = (bytes_delta * 8) / (time_delta * 1024 * 1024)
+        
+        self.last_net_io = current_net_io
+        self.last_net_time = time.time()
+        
+        return throughput_mbps
+    
+    def detect_thermal_throttling(self):
+        """Detect CPU thermal throttling"""
+        try:
+            # Check CPU frequency against baseline
+            current_freq = psutil.cpu_freq().current
+            baseline_freq = self.baseline_metrics.get('cpu_freq', current_freq)
+            
+            # Throttling if frequency drops by more than 10%
+            if current_freq < baseline_freq * 0.9:
+                return True
+            
+            # Check thermal zone temperatures (Linux specific)
+            try:
+                temps = psutil.sensors_temperatures()
+                for name, entries in temps.items():
+                    for entry in entries:
+                        if entry.current and entry.critical:
+                            if entry.current > entry.critical * 0.85:  # 85% of critical temp
+                                return True
+            except:
+                pass
+                
+            return False
+        except:
+            return False
+    
+    def generate_embb_report(self):
+        """Generate comprehensive EMBB performance report"""
+        if not self.performance_data:
+            print("No performance data collected")
+            return
+        
+        print("\n" + "="*60)
+        print("EMBB PERFORMANCE ANALYSIS REPORT")
+        print("="*60)
+        
+        # CPU Analysis
+        cpu_percentages = [d['cpu_percent'] for d in self.performance_data]
+        cpu_frequencies = [d['cpu_frequency'] for d in self.performance_data if d['cpu_frequency'] > 0]
+        
+        print(f"\nCPU Performance:")
+        print(f"  Average CPU Usage: {sum(cpu_percentages)/len(cpu_percentages):.2f}%")
+        print(f"  Peak CPU Usage: {max(cpu_percentages):.2f}%")
+        
+        if cpu_frequencies:
+            print(f"  Average CPU Frequency: {sum(cpu_frequencies)/len(cpu_frequencies):.0f} MHz")
+            print(f"  Min CPU Frequency: {min(cpu_frequencies):.0f} MHz")
+            
+            # Thermal throttling analysis
+            throttling_events = sum(1 for d in self.performance_data if d['thermal_throttling'])
+            print(f"  Thermal Throttling Events: {throttling_events} ({throttling_events/len(self.performance_data)*100:.1f}%)")
+        
+        # Memory Analysis
+        memory_percentages = [d['memory_percent'] for d in self.performance_data]
+        memory_available = [d['memory_available_gb'] for d in self.performance_data]
+        
+        print(f"\nMemory Performance:")
+        print(f"  Average Memory Usage: {sum(memory_percentages)/len(memory_percentages):.2f}%")
+        print(f"  Peak Memory Usage: {max(memory_percentages):.2f}%")
+        print(f"  Min Available Memory: {min(memory_available):.2f} GB")
+        
+        # Network Analysis
+        network_throughputs = [d['network_throughput_mbps'] for d in self.performance_data if d['network_throughput_mbps'] > 0]
+        
+        if network_throughputs:
+            print(f"\nNetwork Performance:")
+            print(f"  Average Throughput: {sum(network_throughputs)/len(network_throughputs):.2f} Mbps")
+            print(f"  Peak Throughput: {max(network_throughputs):.2f} Mbps")
+        
+        # Container Analysis
+        container_data = [d['embb_containers'] for d in self.performance_data if d['embb_containers']]
+        
+        if container_data:
+            print(f"\nEMBB Container Performance:")
+            
+            # Aggregate container CPU usage
+            all_container_cpu = []
+            for containers in container_data:
+                for container in containers:
+                    all_container_cpu.append(container['cpu_percent'])
+            
+            if all_container_cpu:
+                print(f"  Average Container CPU: {sum(all_container_cpu)/len(all_container_cpu):.2f}%")
+                print(f"  Peak Container CPU: {max(all_container_cpu):.2f}%")
+        
+        # Performance Recommendations
+        print(f"\nPerformance Recommendations:")
+        
+        avg_cpu = sum(cpu_percentages)/len(cpu_percentages)
+        if avg_cpu > 80:
+            print("  ⚠️  High CPU usage detected - consider upgrading CPU or reducing UE count")
+        
+        avg_memory = sum(memory_percentages)/len(memory_percentages)
+        if avg_memory > 80:
+            print("  ⚠️  High memory usage detected - consider adding more RAM")
+        
+        throttling_events = sum(1 for d in self.performance_data if d['thermal_throttling'])
+        if throttling_events > len(self.performance_data) * 0.1:
+            print("  🌡️  Thermal throttling detected - improve cooling or reduce workload")
+        
+        if network_throughputs and max(network_throughputs) < 1000:  # Less than 1 Gbps
+            print("  🌐  Network throughput may be limited by interface capacity")
+        
+        print("\n" + "="*60)
+
+# Usage example
+if __name__ == "__main__":
+    analyzer = EMBBPerformanceAnalyzer()
+    analyzer.establish_baseline()
+    analyzer.analyze_embb_performance(300)  # 5 minutes analysis
+```
+
+### URLLC (Ultra-Reliable Low-Latency Communications) Limitations
+
+#### Fundamental Constraints
+1. **Kernel Scheduling Limitations**
+   - Standard Linux kernel not optimized for real-time operation
+   - Process scheduling introduces latency variability (jitter)
+   - Container isolation adds additional latency layers
+
+2. **Virtualization Overhead**
+   - Docker networking stack adds 0.1-1ms latency
+   - Container context switching overhead
+   - Virtual network interface processing time
+
+3. **Hardware Dependencies**
+   - Network interface card latency characteristics
+   - System interrupt handling efficiency
+   - Clock synchronization accuracy requirements
+
+#### URLLC Optimization Strategies
+```bash
+#!/bin/bash
+# URLLC System Optimization Script
+
+echo "Optimizing system for URLLC performance..."
+
+# 1. Install real-time kernel (if available)
+if apt list --installed | grep -q "linux-image-rt"; then
+    echo "Real-time kernel already installed"
+else
+    echo "Installing real-time kernel..."
+    sudo apt update
+    sudo apt install -y linux-image-rt-amd64 linux-headers-rt-amd64
+    echo "⚠️  Reboot required to use real-time kernel"
+fi
+
+# 2. CPU isolation for critical processes
+echo "Configuring CPU isolation..."
+sudo grubby --update-kernel=ALL --args="isolcpus=2,3 nohz_full=2,3 rcu_nocbs=2,3"
+
+# 3. IRQ affinity optimization
+echo "Optimizing IRQ affinity..."
+# Bind network interrupts to non-isolated CPUs
+for irq in $(grep -E "eth0|enp" /proc/interrupts | cut -d: -f1 | tr -d ' '); do
+    echo 1 | sudo tee /proc/irq/$irq/smp_affinity > /dev/null
+done
+
+# 4. Disable unnecessary services
+echo "Disabling unnecessary services for latency..."
+sudo systemctl disable cups
+sudo systemctl disable bluetooth
+sudo systemctl disable avahi-daemon
+sudo systemctl disable ModemManager
+
+# 5. Network interface optimization
+echo "Optimizing network interface..."
+INTERFACE=$(ip route | grep default | awk '{print $5}' | head -n1)
+
+if [ -n "$INTERFACE" ]; then
+    # Disable power saving
+    sudo ethtool -s $INTERFACE autoneg off
+    
+    # Optimize ring buffers
+    sudo ethtool -G $INTERFACE rx 4096 tx 4096 2>/dev/null || true
+    
+    # Disable offloading features that add latency
+    sudo ethtool -K $INTERFACE tso off gso off gro off lro off
+    
+    echo "Network interface $INTERFACE optimized"
+fi
+
+# 6. Docker runtime optimization for URLLC
+echo "Optimizing Docker for URLLC..."
+cat > /tmp/urllc-docker-daemon.json << EOF
+{
+  "storage-driver": "overlay2",
+  "exec-opts": ["native.cgroupdriver=systemd"],
+  "log-driver": "none",
+  "default-runtime": "runc",
+  "live-restore": false,
+  "userland-proxy": false,
+  "ip-forward": true,
+  "iptables": true,
+  "bridge": "none"
+}
+EOF
+
+sudo cp /tmp/urllc-docker-daemon.json /etc/docker/daemon.json
+sudo systemctl restart docker
+
+echo "URLLC optimization complete"
+echo "⚠️  System reboot recommended for all optimizations to take effect"
+```
+
+#### URLLC Performance Testing Tool
+```python
+#!/usr/bin/env python3
+# URLLC Latency Analysis Tool
+
+import subprocess
+import statistics
+import time
+import json
+from datetime import datetime
+
+class URLLCLatencyAnalyzer:
+    def __init__(self):
+        self.latency_data = []
+        self.jitter_data = []
+        self.packet_loss_data = []
+    
+    def measure_urllc_latency(self, container_name, target_ip="10.100.0.1", duration=300):
+        """Comprehensive URLLC latency measurement"""
+        print(f"Starting URLLC latency analysis for {duration} seconds...")
+        
+        start_time = time.time()
+        packet_count = 0
+        lost_packets = 0
+        
+        while time.time() - start_time < duration:
+            try:
+                # High-frequency ping test (1000 pings per second)
+                cmd = [
+                    "docker", "exec", container_name,
+                    "ping", "-i", "0.001", "-c", "1000", "-W", "1",
+                    "-I", "uesimtun0", target_ip
+                ]
+                
+                result = subprocess.run(cmd, capture_output=True, text=True, timeout=2)
+                
+                if result.returncode == 0:
+                    latencies = self.parse_ping_output(result.stdout)
+                    self.latency_data.extend(latencies)
+                    packet_count += len(latencies)
+                    
+                    # Calculate jitter for this batch
+                    if len(latencies) > 1:
+                        jitter = statistics.stdev(latencies)
+                        self.jitter_data.append(jitter)
+                else:
+                    lost_packets += 1000  # Assume all packets lost in failed batch
+                
+                packet_count += 1000
+                
+            except subprocess.TimeoutExpired:
+                lost_packets += 1000
+                packet_count += 1000
+            
+            time.sleep(0.1)  # Small delay between batches
+        
+        # Calculate packet loss rate
+        total_sent = packet_count
+        total_received = len(self.latency_data)
+        packet_loss_rate = (total_sent - total_received) / total_sent if total_sent > 0 else 1.0
+        
+        self.packet_loss_data.append(packet_loss_rate)
+        
+        self.analyze_urllc_results()
+    
+    def parse_ping_output(self, ping_output):
+        """Parse ping output to extract latency values"""
+        latencies = []
+        
+        for line in ping_output.split('\n'):
+            if 'time=' in line:
+                try:
+                    time_str = line.split('time=')[1].split(' ')[0]
+                    latency = float(time_str)
+                    latencies.append(latency)
+                except (IndexError, ValueError):
+                    continue
+        
+        return latencies
+    
+    def analyze_urllc_results(self):
+        """Analyze URLLC performance against requirements"""
+        if not self.latency_data:
+            print("No latency data collected")
+            return
+        
+        print("\n" + "="*60)
+        print("URLLC LATENCY ANALYSIS REPORT")
+        print("="*60)
+        
+        # Basic statistics
+        avg_latency = statistics.mean(self.latency_data)
+        min_latency = min(self.latency_data)
+        max_latency = max(self.latency_data)
+        median_latency = statistics.median(self.latency_data)
+        
+        print(f"\nLatency Statistics:")
+        print(f"  Total Measurements: {len(self.latency_data)}")
+        print(f"  Average Latency: {avg_latency:.3f} ms")
+        print(f"  Median Latency: {median_latency:.3f} ms")
+        print(f"  Min Latency: {min_latency:.3f} ms")
+        print(f"  Max Latency: {max_latency:.3f} ms")
+        
+        # Jitter analysis
+        if self.jitter_data:
+            avg_jitter = statistics.mean(self.jitter_data)
+            max_jitter = max(self.jitter_data)
+            print(f"\nJitter Analysis:")
+            print(f"  Average Jitter: {avg_jitter:.3f} ms")
+            print(f"  Max Jitter: {max_jitter:.3f} ms")
+        
+        # Percentile analysis for reliability
+        sorted_latencies = sorted(self.latency_data)
+        percentiles = [90, 95, 99, 99.9, 99.99, 99.999]
+        
+        print(f"\nPercentile Analysis:")
+        for p in percentiles:
+            idx = int(len(sorted_latencies) * p / 100) - 1
+            if idx >= 0 and idx < len(sorted_latencies):
+                print(f"  {p:6.3f}%: {sorted_latencies[idx]:8.3f} ms")
+        
+        # URLLC Requirements Check
+        print(f"\nURLLC Requirements Assessment:")
+        
+        # Latency requirement: ≤ 1ms
+        latency_target = 1.0
+        latency_compliant = sum(1 for l in self.latency_data if l <= latency_target)
+        latency_reliability = latency_compliant / len(self.latency_data)
+        
+        print(f"  Latency Target (≤{latency_target}ms):")
+        print(f"    Compliant Packets: {latency_compliant}/{len(self.latency_data)}")
+        print(f"    Reliability: {latency_reliability:.6f} ({latency_reliability*100:.4f}%)")
+        print(f"    Status: {'✅ PASS' if latency_reliability >= 0.99999 else '❌ FAIL'}")
+        
+        # Reliability requirement: 99.999%
+        reliability_target = 0.99999
+        reliability_status = "✅ PASS" if latency_reliability >= reliability_target else "❌ FAIL"
+        print(f"  Reliability Target (≥99.999%): {reliability_status}")
+        
+        # Packet loss analysis
+        if self.packet_loss_data:
+            avg_packet_loss = statistics.mean(self.packet_loss_data)
+            print(f"  Packet Loss Rate: {avg_packet_loss:.6f} ({avg_packet_loss*100:.4f}%)")
+            packet_loss_status = "✅ PASS" if avg_packet_loss <= 0.00001 else "❌ FAIL"
+            print(f"  Packet Loss Target (≤0.001%): {packet_loss_status}")
+        
+        # Performance recommendations
+        print(f"\nPerformance Recommendations:")
+        
+        if avg_latency > 1.0:
+            print("  ⚠️  Average latency exceeds 1ms target:")
+            print("     - Enable real-time kernel")
+            print("     - Use CPU isolation")
+            print("     - Optimize network stack")
+        
+        if max_latency > 10.0:
+            print("  ⚠️  High maximum latency detected:")
+            print("     - Check for thermal throttling")
+            print("     - Verify system load")
+            print("     - Consider dedicated hardware")
+        
+        if self.jitter_data and max(self.jitter_data) > 0.5:
+            print("  ⚠️  High jitter detected:")
+            print("     - Improve clock synchronization")
+            print("     - Reduce system interrupts")
+            print("     - Use deterministic scheduling")
+        
+        if latency_reliability < 0.99999:
+            print("  ⚠️  Reliability below URLLC requirement:")
+            print("     - Review system configuration")
+            print("     - Consider hardware upgrades")
+            print("     - Implement redundancy")
+        
+        print("\n" + "="*60)
+
+# Usage example
+if __name__ == "__main__":
+    analyzer = URLLCLatencyAnalyzer()
+    analyzer.measure_urllc_latency("mn.ue_urllc_1", duration=120)  # 2 minutes test
+```
+
+### MMTC (Massive Machine Type Communications) Limitations
+
+#### Scale Limitations
+1. **Container Resource Overhead**
+   - Each container consumes 20-50MB base memory
+   - CPU context switching overhead increases with device count
+   - File descriptor limits per process
+
+2. **Database Performance Constraints**
+   - MongoDB performance degrades with large subscriber counts
+   - Index performance impacts with millions of records
+   - Connection pool limitations
+
+3. **Network Namespace Limitations**
+   - Linux network namespace scaling limits
+   - ARP table size limitations
+   - Routing table performance
+
+#### MMTC Scaling Analysis Tool
+```python
+#!/usr/bin/env python3
+# MMTC Scaling Analysis Tool
+
+import subprocess
+import psutil
+import time
+import json
+import docker
+from datetime import datetime
+import matplotlib.pyplot as plt
+
+class MMTCScalingAnalyzer:
+    def __init__(self):
+        self.docker_client = docker.from_env()
+        self.scaling_data = []
+        self.system_limits = {}
+    
+    def analyze_system_limits(self):
+        """Analyze current system limits for MMTC scaling"""
+        print("Analyzing system limits for MMTC scaling...")
+        
+        # File descriptor limits
+        try:
+            import resource
+            soft_limit, hard_limit = resource.getrlimit(resource.RLIMIT_NOFILE)
+            self.system_limits['file_descriptors'] = {
+                'soft': soft_limit,
+                'hard': hard_limit
+            }
+        except:
+            self.system_limits['file_descriptors'] = {'soft': 1024, 'hard': 4096}
+        
+        # Memory information
+        memory = psutil.virtual_memory()
+        self.system_limits['memory'] = {
+            'total_gb': memory.total / 1024**3,
+            'available_gb': memory.available / 1024**3
+        }
+        
+        # CPU information
+        self.system_limits['cpu'] = {
+            'cores': psutil.cpu_count(),
+            'logical_cores': psutil.cpu_count(logical=True)
+        }
+        
+        # Network limits
+        try:
+            # Check ARP table size limit
+            result = subprocess.run("cat /proc/sys/net/ipv4/neigh/default/gc_thresh3", 
+                                  shell=True, capture_output=True, text=True)
+            arp_limit = int(result.stdout.strip()) if result.returncode == 0 else 8192
+            
+            self.system_limits['network'] = {
+                'arp_table_limit': arp_limit,
+                'max_connections': 65535  # Typical limit
+            }
+        except:
+            self.system_limits['network'] = {
+                'arp_table_limit': 8192,
+                'max_connections': 65535
+            }
+        
+        # Docker limits
+        try:
+            docker_info = self.docker_client.info()
+            self.system_limits['docker'] = {
+                'containers_running': docker_info.get('ContainersRunning', 0),
+                'containers_total': docker_info.get('Containers', 0)
+            }
+        except:
+            self.system_limits['docker'] = {
+                'containers_running': 0,
+                'containers_total': 0
+            }
+        
+        print("System limits analysis complete")
+        self.print_system_limits()
+    
+    def print_system_limits(self):
+        """Print current system limits"""
+        print("\n" + "="*50)
+        print("SYSTEM LIMITS ANALYSIS")
+        print("="*50)
+        
+        print(f"\nFile Descriptors:")
+        print(f"  Soft Limit: {self.system_limits['file_descriptors']['soft']}")
+        print(f"  Hard Limit: {self.system_limits['file_descriptors']['hard']}")
+        
+        print(f"\nMemory:")
+        print(f"  Total: {self.system_limits['memory']['total_gb']:.2f} GB")
+        print(f"  Available: {self.system_limits['memory']['available_gb']:.2f} GB")
+        
+        print(f"\nCPU:")
+        print(f"  Physical Cores: {self.system_limits['cpu']['cores']}")
+        print(f"  Logical Cores: {self.system_limits['cpu']['logical_cores']}")
+        
+        print(f"\nNetwork:")
+        print(f"  ARP Table Limit: {self.system_limits['network']['arp_table_limit']}")
+        print(f"  Max Connections: {self.system_limits['network']['max_connections']}")
+        
+        print(f"\nDocker:")
+        print(f"  Running Containers: {self.system_limits['docker']['containers_running']}")
+        print(f"  Total Containers: {self.system_limits['docker']['containers_total']}")
+    
+    def calculate_theoretical_limits(self):
+        """Calculate theoretical MMTC device limits"""
+        print("\nCalculating theoretical MMTC limits...")
+        
+        # Memory-based limit (assuming 64MB per container)
+        memory_limit = int(self.system_limits['memory']['available_gb'] * 1024 / 64)
+        
+        # File descriptor limit (assuming 10 FDs per container)
+        fd_limit = int(self.system_limits['file_descriptors']['soft'] / 10)
+        
+        # CPU-based limit (assuming 0.1 CPU per container)
+        cpu_limit = int(self.system_limits['cpu']['logical_cores'] * 10)
+        
+        # Network-based limit (ARP table)
+        network_limit = self.system_limits['network']['arp_table_limit']
+        
+        theoretical_limit = min(memory_limit, fd_limit, cpu_limit, network_limit)
+        
+        print(f"\nTheoretical Device Limits:")
+        print(f"  Memory-based limit: {memory_limit} devices")
+        print(f"  File descriptor limit: {fd_limit} devices")
+        print(f"  CPU-based limit: {cpu_limit} devices")
+        print(f"  Network-based limit: {network_limit} devices")
+        print(f"  Overall theoretical limit: {theoretical_limit} devices")
+        
+        return theoretical_limit
+    
+    def test_mmtc_scaling(self, max_devices=1000, batch_size=50):
+        """Test actual MMTC device scaling"""
+        print(f"\nTesting MMTC scaling up to {max_devices} devices...")
+        
+        current_devices = 0
+        
+        while current_devices < max_devices:
+            batch_start = current_devices + 1
+            batch_end = min(current_devices + batch_size, max_devices)
+            
+            print(f"Deploying devices {batch_start}-{batch_end}...")
+            
+            # Deploy batch of devices
+            deployment_start_time = time.time()
+            successful_deployments = 0
+            
+            for device_id in range(batch_start, batch_end + 1):
+                if self.deploy_mmtc_device(device_id):
+                    successful_deployments += 1
+                else:
+                    print(f"Failed to deploy device {device_id}")
+                    break
+            
+            deployment_time = time.time() - deployment_start_time
+            current_devices += successful_deployments
+            
+            # Collect system metrics
+            metrics = self.collect_system_metrics()
+            metrics.update({
+                'device_count': current_devices,
+                'deployment_time': deployment_time,
+                'successful_deployments': successful_deployments,
+                'timestamp': datetime.now().isoformat()
+            })
+            
+            self.scaling_data.append(metrics)
+            
+            print(f"Successfully deployed {successful_deployments}/{batch_size} devices")
+            print(f"Total devices: {current_devices}")
+            
+            # Check if we hit system limits
+            if successful_deployments < batch_size:
+                print("⚠️  Hit system limits, stopping deployment")
+                break
+            
+            # Small delay between batches
+            time.sleep(2)
+        
+        self.analyze_scaling_results()
+    
+    def deploy_mmtc_device(self, device_id):
+        """Deploy a single MMTC device container"""
+        container_name = f"mmtc_device_{device_id}"
+        
+        try:
+            container = self.docker_client.containers.run(
+                "adaptive/ueransim:latest",
+                name=container_name,
+                network="netflux5g",
+                cap_add=["NET_ADMIN"],
+                mem_limit="64m",
+                cpu_period=100000,
+                cpu_quota=5000,  # 0.05 CPU
+                environment={
+                    "UERANSIM_COMPONENT": "ue",
+                    "UE_APN": "mmtc-iot",
+                    "UE_SST": "3",
+                    "UE_SD": "0x000003",
+                    "MSISDN": str(5000000000 + device_id),
+                    "MCC": "999",
+                    "MNC": "70",
+                    "UE_POWER": "5"
+                },
+                detach=True
+            )
+            return True
+        except Exception as e:
+            print(f"Failed to deploy device {device_id}: {e}")
+            return False
+    
+    def collect_system_metrics(self):
+        """Collect current system performance metrics"""
+        # CPU metrics
+        cpu_percent = psutil.cpu_percent(interval=1)
+        
+        # Memory metrics
+        memory = psutil.virtual_memory()
+        
+        # Network metrics
+        net_connections = len(psutil.net_connections())
+        
+        # Docker metrics
+        try:
+            running_containers = len(self.docker_client.containers.list())
+        except:
+            running_containers = 0
+        
+        return {
+            'cpu_percent': cpu_percent,
+            'memory_percent': memory.percent,
+            'memory_available_gb': memory.available / 1024**3,
+            'network_connections': net_connections,
+            'running_containers': running_containers
+        }
+    
+    def analyze_scaling_results(self):
+        """Analyze MMTC scaling test results"""
+        if not self.scaling_data:
+            print("No scaling data collected")
+            return
+        
+        print("\n" + "="*60)
+        print("MMTC SCALING ANALYSIS REPORT")
+        print("="*60)
+        
+        max_devices = max(d['device_count'] for d in self.scaling_data)
+        final_metrics = self.scaling_data[-1]
+        
+        print(f"\nScaling Results:")
+        print(f"  Maximum Devices Deployed: {max_devices}")
+        print(f"  Final CPU Usage: {final_metrics['cpu_percent']:.2f}%")
+        print(f"  Final Memory Usage: {final_metrics['memory_percent']:.2f}%")
+        print(f"  Final Memory Available: {final_metrics['memory_available_gb']:.2f} GB")
+        print(f"  Final Network Connections: {final_metrics['network_connections']}")
+        print(f"  Running Containers: {final_metrics['running_containers']}")
+        
+        # Deployment performance analysis
+        total_deployment_time = sum(d['deployment_time'] for d in self.scaling_data)
+        avg_deployment_time = total_deployment_time / len(self.scaling_data)
+        
+        print(f"\nDeployment Performance:")
+        print(f"  Total Deployment Time: {total_deployment_time:.2f} seconds")
+        print(f"  Average Batch Time: {avg_deployment_time:.2f} seconds")
+        print(f"  Devices per Second: {max_devices/total_deployment_time:.2f}")
+        
+        # Resource utilization analysis
+        cpu_usage = [d['cpu_percent'] for d in self.scaling_data]
+        memory_usage = [d['memory_percent'] for d in self.scaling_data]
+        
+        print(f"\nResource Utilization:")
+        print(f"  Peak CPU Usage: {max(cpu_usage):.2f}%")
+        print(f"  Peak Memory Usage: {max(memory_usage):.2f}%")
+        
+        # Scalability recommendations
+        print(f"\nScalability Recommendations:")
+        
+        if max(cpu_usage) > 80:
+            print("  ⚠️  High CPU usage - consider more CPU cores or reducing device density")
+        
+        if max(memory_usage) > 80:
+            print("  ⚠️  High memory usage - consider more RAM or optimizing containers")
+        
+        if max_devices < 1000:
+            print("  ⚠️  Limited scalability - check system limits and optimization")
+        
+        # Calculate cost per device
+        memory_per_device = (self.system_limits['memory']['total_gb'] * 1024 * 
+                           final_metrics['memory_percent'] / 100) / max_devices
+        
+        print(f"\nResource Efficiency:")
+        print(f"  Memory per Device: {memory_per_device:.2f} MB")
+        print(f"  CPU per Device: {final_metrics['cpu_percent']/max_devices:.4f}%")
+        
+        print("\n" + "="*60)
+
+# Usage example
+if __name__ == "__main__":
+    analyzer = MMTCScalingAnalyzer()
+    analyzer.analyze_system_limits()
+    theoretical_limit = analyzer.calculate_theoretical_limits()
+    
+    # Test with conservative limit
+    test_limit = min(theoretical_limit, 1000)
+    analyzer.test_mmtc_scaling(max_devices=test_limit, batch_size=25)
+```
+
+## Resource Requirements Analysis
+
+### Hardware Specifications by Use Case
+
+#### EMBB Requirements
+```yaml
+Minimum Requirements:
+  CPU: Intel i7-9700K / AMD Ryzen 7 3700X (8 cores)
+  RAM: 16 GB DDR4-3200
+  Storage: 256 GB NVMe SSD
+  Network: 1 Gbps Ethernet
+  
+Recommended Requirements:
+  CPU: Intel i9-11900K / AMD Ryzen 9 5900X (12+ cores)
+  RAM: 32 GB DDR4-3600
+  Storage: 512 GB NVMe SSD (PCIe 4.0)
+  Network: 10 Gbps Ethernet
+
+Optimal Requirements:
+  CPU: Intel Xeon W-11955M / AMD Threadripper 3970X (32+ cores)
+  RAM: 64 GB DDR4-3600 ECC
+  Storage: 1 TB NVMe SSD (PCIe 4.0)
+  Network: 25 Gbps Ethernet with SR-IOV support
+```
+
+#### URLLC Requirements
+```yaml
+Minimum Requirements:
+  CPU: Intel i7-9700K / AMD Ryzen 7 3700X (8 cores)
+  RAM: 16 GB DDR4-3200
+  Storage: 256 GB NVMe SSD
+  Network: 1 Gbps Ethernet (low-latency NIC preferred)
+  
+Recommended Requirements:
+  CPU: Intel i9-11900K / AMD Ryzen 9 5900X (12+ cores)
+  RAM: 32 GB DDR4-3600
+  Storage: 512 GB NVMe SSD
+  Network: 10 Gbps Ethernet with hardware timestamping
+  Additional: Real-time capable system
+  
+Optimal Requirements:
+  CPU: Intel Xeon Scalable / AMD EPYC (with real-time features)
+  RAM: 64 GB DDR4-3600 ECC
+  Storage: 1 TB NVMe SSD
+  Network: Dedicated low-latency NIC (Intel X710, Mellanox)
+  Additional: Real-time OS, dedicated hardware
+```
+
+#### MMTC Requirements
+```yaml
+Minimum Requirements:
+  CPU: Intel i7-9700K / AMD Ryzen 7 3700X (8 cores)
+  RAM: 32 GB DDR4-3200
+  Storage: 512 GB NVMe SSD
+  Network: 1 Gbps Ethernet
+  
+Recommended Requirements:
+  CPU: Intel Xeon W-2295 / AMD Threadripper 3970X (18+ cores)
+  RAM: 128 GB DDR4-3600
+  Storage: 1 TB NVMe SSD
+  Network: 10 Gbps Ethernet
+  
+Optimal Requirements:
+  CPU: Dual Intel Xeon Platinum / AMD EPYC 7742 (64+ cores)
+  RAM: 256 GB DDR4-3600 ECC
+  Storage: 2 TB NVMe SSD (RAID configuration)
+  Network: 25 Gbps Ethernet with multiple interfaces
+```
+
+### Resource Monitoring and Alerting Script
+```python
+#!/usr/bin/env python3
+# Resource Monitoring and Alerting System
+
+import psutil
+import docker
+import time
+import json
+import smtplib
+from email.mime.text import MimeText
+from datetime import datetime
+import logging
+
+class ResourceMonitor:
+    def __init__(self, config_file="monitor_config.json"):
+        self.docker_client = docker.from_env()
+        self.config = self.load_config(config_file)
+        self.alerts_sent = set()
+        
+        # Setup logging
+        logging.basicConfig(
+            level=logging.INFO,
+            format='%(asctime)s - %(levelname)s - %(message)s',
+            handlers=[
+                logging.FileHandler('resource_monitor.log'),
+                logging.StreamHandler()
+            ]
+        )
+        self.logger = logging.getLogger(__name__)
+    
+    def load_config(self, config_file):
+        """Load monitoring configuration"""
+        default_config = {
+            "thresholds": {
+                "cpu_percent": 80,
+                "memory_percent": 85,
+                "disk_percent": 90,
+                "container_count": 1000
+            },
+            "alerts": {
+                "email_enabled": False,
+                "email_smtp": "smtp.gmail.com",
+                "email_port": 587,
+                "email_user": "",
+                "email_password": "",
+                "email_recipients": []
+            },
+            "monitoring": {
+                "interval_seconds": 60,
+                "use_case_specific": True
+            }
+        }
+        
+        try:
+            with open(config_file, 'r') as f:
+                config = json.load(f)
+                # Merge with defaults
+                for key in default_config:
+                    if key not in config:
+                        config[key] = default_config[key]
+                return config
+        except FileNotFoundError:
+            self.logger.info(f"Config file {config_file} not found, using defaults")
+            return default_config
+    
+    def check_system_resources(self):
+        """Check current system resource usage"""
+        # CPU usage
+        cpu_percent = psutil.cpu_percent(interval=1)
+        
+        # Memory usage
+        memory = psutil.virtual_memory()
+        
+        # Disk usage
+        disk = psutil.disk_usage('/')
+        
+        # Network statistics
+        net_io = psutil.net_io_counters()
+        
+        # Container count
+        try:
+            container_count = len(self.docker_client.containers.list())
+        except:
+            container_count = 0
+        
+        # Load average
+        load_avg = psutil.getloadavg()
+        
+        resource_data = {
+            'timestamp': datetime.now().isoformat(),
+            'cpu_percent': cpu_percent,
+            'memory_percent': memory.percent,
+            'memory_available_gb': memory.available / 1024**3,
+            'disk_percent': disk.percent,
+            'disk_free_gb': disk.free / 1024**3,
+            'container_count': container_count,
+            'load_average_1m': load_avg[0],
+            'load_average_5m': load_avg[1],
+            'load_average_15m': load_avg[2],
+            'network_bytes_sent': net_io.bytes_sent,
+            'network_bytes_recv': net_io.bytes_recv
+        }
+        
+        return resource_data
+    
+    def check_use_case_specific_resources(self):
+        """Check resources for specific 5G use cases"""
+        use_case_data = {}
+        
+        # EMBB resource check
+        embb_containers = [c for c in self.docker_client.containers.list() 
+                          if 'embb' in c.name.lower()]
+        if embb_containers:
+            embb_cpu = sum(float(c.stats(stream=False)['cpu_stats']['cpu_usage']['total_usage']) 
+                          for c in embb_containers if c.stats(stream=False))
+            use_case_data['embb'] = {
+                'container_count': len(embb_containers),
+                'total_cpu_usage': embb_cpu
+            }
+        
+        # URLLC resource check
+        urllc_containers = [c for c in self.docker_client.containers.list() 
+                           if 'urllc' in c.name.lower()]
+        if urllc_containers:
+            use_case_data['urllc'] = {
+                'container_count': len(urllc_containers)
+            }
+        
+        # MMTC resource check
+        mmtc_containers = [c for c in self.docker_client.containers.list() 
+                          if 'mmtc' in c.name.lower()]
+        if mmtc_containers:
+            use_case_data['mmtc'] = {
+                'container_count': len(mmtc_containers)
+            }
+        
+        return use_case_data
+    
+    def check_thresholds(self, resource_data):
+        """Check if any thresholds are exceeded"""
+        alerts = []
+        thresholds = self.config['thresholds']
+        
+        if resource_data['cpu_percent'] > thresholds['cpu_percent']:
+            alerts.append(f"High CPU usage: {resource_data['cpu_percent']:.1f}%")
+        
+        if resource_data['memory_percent'] > thresholds['memory_percent']:
+            alerts.append(f"High memory usage: {resource_data['memory_percent']:.1f}%")
+        
+        if resource_data['disk_percent'] > thresholds['disk_percent']:
+            alerts.append(f"High disk usage: {resource_data['disk_percent']:.1f}%")
+        
+        if resource_data['container_count'] > thresholds['container_count']:
+            alerts.append(f"High container count: {resource_data['container_count']}")
+        
+        # Load average check (rough heuristic)
+        cpu_cores = psutil.cpu_count()
+        if resource_data['load_average_5m'] > cpu_cores * 0.8:
+            alerts.append(f"High load average: {resource_data['load_average_5m']:.2f}")
+        
+        return alerts
+    
+    def send_alert(self, alerts, resource_data):
+        """Send alert notifications"""
+        alert_key = "_".join(sorted(alerts))
+        
+        # Avoid duplicate alerts within 5 minutes
+        current_time = time.time()
+        if alert_key in self.alerts_sent:
+            last_sent = self.alerts_sent[alert_key]
+            if current_time - last_sent < 300:  # 5 minutes
+                return
+        
+        self.alerts_sent[alert_key] = current_time
+        
+        # Log alert
+        self.logger.warning(f"Resource alerts: {'; '.join(alerts)}")
+        
+        # Send email if configured
+        if self.config['alerts']['email_enabled']:
+            self.send_email_alert(alerts, resource_data)
+    
+    def send_email_alert(self, alerts, resource_data):
+        """Send email alert"""
+        try:
+            smtp_config = self.config['alerts']
+            
+            subject = "NetFlux5G Resource Alert"
+            body = f"""
+NetFlux5G Resource Alert - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
+
+ALERTS:
+{chr(10).join(f"- {alert}" for alert in alerts)}
+
+CURRENT RESOURCE USAGE:
+- CPU: {resource_data['cpu_percent']:.1f}%
+- Memory: {resource_data['memory_percent']:.1f}% ({resource_data['memory_available_gb']:.1f} GB available)
+- Disk: {resource_data['disk_percent']:.1f}% ({resource_data['disk_free_gb']:.1f} GB free)
+- Containers: {resource_data['container_count']}
+- Load Average: {resource_data['load_average_1m']:.2f}, {resource_data['load_average_5m']:.2f}, {resource_data['load_average_15m']:.2f}
+
+Please check the system and take appropriate action.
+            """
+            
+            msg = MimeText(body)
+            msg['Subject'] = subject
+            msg['From'] = smtp_config['email_user']
+            msg['To'] = ', '.join(smtp_config['email_recipients'])
+            
+            with smtplib.SMTP(smtp_config['email_smtp'], smtp_config['email_port']) as server:
+                server.starttls()
+                server.login(smtp_config['email_user'], smtp_config['email_password'])
+                server.send_message(msg)
+            
+            self.logger.info("Email alert sent successfully")
+            
+        except Exception as e:
+            self.logger.error(f"Failed to send email alert: {e}")
+    
+    def run_monitoring(self):
+        """Run continuous resource monitoring"""
+        self.logger.info("Starting NetFlux5G resource monitoring...")
+        
+        try:
+            while True:
+                # Check system resources
+                resource_data = self.check_system_resources()
+                
+                # Check use-case specific resources if enabled
+                if self.config['monitoring']['use_case_specific']:
+                    use_case_data = self.check_use_case_specific_resources()
+                    resource_data['use_cases'] = use_case_data
+                
+                # Check thresholds
+                alerts = self.check_thresholds(resource_data)
+                
+                if alerts:
+                    self.send_alert(alerts, resource_data)
+                else:
+                    self.logger.info(f"System healthy - CPU: {resource_data['cpu_percent']:.1f}%, "
+                                   f"Memory: {resource_data['memory_percent']:.1f}%, "
+                                   f"Containers: {resource_data['container_count']}")
+                
+                time.sleep(self.config['monitoring']['interval_seconds'])
+                
+        except KeyboardInterrupt:
+            self.logger.info("Monitoring stopped by user")
+        except Exception as e:
+            self.logger.error(f"Monitoring error: {e}")
+
+# Usage example and configuration
+if __name__ == "__main__":
+    # Create sample configuration
+    sample_config = {
+        "thresholds": {
+            "cpu_percent": 80,
+            "memory_percent": 85,
+            "disk_percent": 90,
+            "container_count": 1000
+        },
+        "alerts": {
+            "email_enabled": False,
+            "email_smtp": "smtp.gmail.com",
+            "email_port": 587,
+            "email_user": "your_email@gmail.com",
+            "email_password": "your_app_password",
+            "email_recipients": ["admin@your-domain.com"]
+        },
+        "monitoring": {
+            "interval_seconds": 60,
+            "use_case_specific": True
+        }
+    }
+    
+    # Save sample configuration
+    with open('monitor_config.json', 'w') as f:
+        json.dump(sample_config, f, indent=2)
+    
+    # Start monitoring
+    monitor = ResourceMonitor()
+    monitor.run_monitoring()
+```
+
+This comprehensive guide provides detailed information about NetFlux5G's limitations, resource requirements, and optimization strategies for implementing 5G use cases. The included tools and scripts help users understand their system's capabilities and optimize performance for their specific use case requirements.
